@@ -1,0 +1,28 @@
+spring:
+  application:
+    name: LibraryAuthApplication
+
+  datasource:
+    url: jdbc:h2:mem:testdb
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+
+jwt:
+  secret: mysupersecurejwtsecretkeymysupersecurejwtsecretkeymysupersecurejwtsecretkeymysupersecurejwtsecretkey
+  expiration: 900000  # 15 minutes in milliseconds
+
+logging:
+  level:
+    root: INFO
+    com.example.LibraryAuthApplication: DEBUG
