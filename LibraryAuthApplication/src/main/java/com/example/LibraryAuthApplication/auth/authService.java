@@ -1,78 +1,120 @@
 package com.example.LibraryAuthApplication.auth;
 
-
-import org.springframework.security.authentication.*;
+import com.example.LibraryAuthApplication.auth.DTO.*;
+import com.example.LibraryAuthApplication.security.JwtUtil;
+import com.example.LibraryAuthApplication.security.TokenHashUtil;
+import com.example.LibraryAuthApplication.user.*;
+import jakarta.transaction.Transactional;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
-import com.example.LibraryAuthApplication.user.UserRepository;
-import com.example.LibraryAuthApplication.user.Role;
-import com.example.LibraryAuthApplication.user.RoleName;
-import com.example.LibraryAuthApplication.user.User;
-import com.example.LibraryAuthApplication.auth.DTO.authResponse;
-import com.example.LibraryAuthApplication.auth.DTO.loginRequest;
-import com.example.LibraryAuthApplication.auth.DTO.signupRequest;
-import com.example.LibraryAuthApplication.security.JwtUtil;
-import java.util.Set;
+import java.time.Instant;
+import java.util.*;
 
 @Service
 public class authService {
-    
+
     private final UserRepository userRepository;
+    private final RoleRepository roleRepository;
+    private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtUtil jwtUtil;
+    private final long refreshExpirationMs;
 
     public authService(UserRepository userRepository,
+                       RoleRepository roleRepository,
+                       RefreshTokenRepository refreshTokenRepository,
                        PasswordEncoder passwordEncoder,
                        AuthenticationManager authenticationManager,
-                       JwtUtil jwtUtil) {
+                       JwtUtil jwtUtil,
+                       @Value("${security.jwt.refresh-expiration-ms}") long refreshExpirationMs) {
         this.userRepository = userRepository;
+        this.roleRepository = roleRepository;
+        this.refreshTokenRepository = refreshTokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.authenticationManager = authenticationManager;
         this.jwtUtil = jwtUtil;
+        this.refreshExpirationMs = refreshExpirationMs;
     }
 
-    // ===================== SIGN UP =====================
+    @Transactional
     public void signup(signupRequest request) {
-
-        if (userRepository.findByEmail(request.email()).isPresent()) {
-            throw new RuntimeException("Email already registered");
+        String normalizedEmail = request.email().toLowerCase(Locale.ROOT);
+        if (userRepository.findByEmail(normalizedEmail).isPresent()) {
+            throw new IllegalArgumentException("Email already registered");
         }
 
-        Role role = Role.builder()
-                .name(RoleName.valueOf("ROLE_" + request.role()))
-                .build();
+        Role role = roleRepository.findByName(RoleName.ROLE_USER)
+                .orElseThrow(() -> new IllegalStateException("Default role not configured: ROLE_USER"));
 
         User user = User.builder()
-                .email(request.email())
+                .email(normalizedEmail)
                 .password(passwordEncoder.encode(request.password()))
                 .roles(Set.of(role))
+                .enabled(true)
                 .build();
 
         userRepository.save(user);
     }
 
-    // ===================== LOGIN =====================
+    @Transactional
     public authResponse login(loginRequest request) {
-
+        String normalizedEmail = request.email().toLowerCase(Locale.ROOT);
         authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(
-                        request.email(),
-                        request.password()
-                )
+                new UsernamePasswordAuthenticationToken(normalizedEmail, request.password())
         );
 
-        User user = userRepository.findByEmail(request.email())
-                .orElseThrow(() -> new RuntimeException("User not found"));
+        User user = userRepository.findByEmail(normalizedEmail)
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
 
-        String token = jwtUtil.generateToken(
-                user.getEmail(),
-                user.getRoles().stream()
-                        .map(r -> r.getName().name())
-                        .toList()
-        );
+        return issueTokens(user);
+    }
 
-        return new authResponse(token);
+    @Transactional
+    public authResponse refresh(refreshTokenRequest request) {
+        String refreshTokenHash = TokenHashUtil.sha256(request.refreshToken());
+        RefreshToken refreshToken = refreshTokenRepository.findByTokenHashAndRevokedFalse(refreshTokenHash)
+                .orElseThrow(() -> new IllegalArgumentException("Refresh token is invalid"));
+
+        if (refreshToken.getExpiresAt().isBefore(Instant.now())) {
+            refreshToken.setRevoked(true);
+            throw new IllegalArgumentException("Refresh token expired");
+        }
+
+        refreshToken.setRevoked(true);
+        return issueTokens(refreshToken.getUser());
+    }
+
+    @Transactional
+    public void logout(refreshTokenRequest request) {
+        String refreshTokenHash = TokenHashUtil.sha256(request.refreshToken());
+        refreshTokenRepository.findByTokenHashAndRevokedFalse(refreshTokenHash)
+                .ifPresent(token -> token.setRevoked(true));
+    }
+
+    private authResponse issueTokens(User user) {
+        List<String> roles = user.getRoles().stream().map(role -> role.getName().name()).toList();
+        List<String> permissions = user.getRoles().stream()
+                .flatMap(role -> role.getPermissions().stream())
+                .map(permission -> permission.getName().name())
+                .distinct()
+                .toList();
+
+        String accessToken = jwtUtil.generateAccessToken(user.getEmail(),
+                Map.of("roles", roles, "permissions", permissions));
+
+        String refreshTokenRaw = UUID.randomUUID() + "." + UUID.randomUUID();
+        String refreshTokenHash = TokenHashUtil.sha256(refreshTokenRaw);
+        refreshTokenRepository.save(RefreshToken.builder()
+                .tokenHash(refreshTokenHash)
+                .expiresAt(Instant.now().plusMillis(refreshExpirationMs))
+                .user(user)
+                .build());
+
+        return new authResponse(accessToken, refreshTokenRaw, "Bearer", jwtUtil.getAccessExpirationMs() / 1000);
     }
 }

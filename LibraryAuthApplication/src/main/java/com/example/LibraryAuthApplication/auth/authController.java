@@ -1,8 +1,6 @@
 package com.example.LibraryAuthApplication.auth;
 
-import com.example.LibraryAuthApplication.auth.DTO.authResponse;
-import com.example.LibraryAuthApplication.auth.DTO.loginRequest;
-import com.example.LibraryAuthApplication.auth.DTO.signupRequest;
+import com.example.LibraryAuthApplication.auth.DTO.*;
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -17,16 +15,25 @@ public class authController {
         this.authService = authService;
     }
 
-    // ===================== SIGN UP =====================
     @PostMapping("/signup")
     public ResponseEntity<String> signup(@Valid @RequestBody signupRequest request) {
         authService.signup(request);
         return ResponseEntity.ok("User registered successfully");
     }
 
-    // ===================== LOGIN =====================
     @PostMapping("/login")
     public ResponseEntity<authResponse> login(@Valid @RequestBody loginRequest request) {
         return ResponseEntity.ok(authService.login(request));
+    }
+
+    @PostMapping("/refresh")
+    public ResponseEntity<authResponse> refresh(@Valid @RequestBody refreshTokenRequest request) {
+        return ResponseEntity.ok(authService.refresh(request));
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<String> logout(@Valid @RequestBody refreshTokenRequest request) {
+        authService.logout(request);
+        return ResponseEntity.ok("Logged out successfully");
     }
 }
